@@ -1147,6 +1147,22 @@
   background: var(--clm-border);
 }
 
+.clm-selbar-unfav {
+  padding-inline: 0.45rem;
+  font-size: 0.8em;
+  opacity: 0.8;
+}
+
+.clm-selbar-unfav:hover,
+.clm-selbar-unfav:focus-visible {
+  opacity: 1;
+}
+
+.clm-selbar-unfav .clm-icon {
+  width: 0.9em;
+  height: 0.9em;
+}
+
 .clm-selbar-folders {
   display: inline-flex;
   flex-wrap: wrap;

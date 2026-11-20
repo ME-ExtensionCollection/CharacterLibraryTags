@@ -142,6 +142,43 @@ const CLMEdit = (() => {
     return button;
   }
 
+  /** Favorite or unfavorite every character in `cards` (the selection), with Undo. */
+  async function bulkFavorite(cards, favorite) {
+    const targets = cards.filter((c) => c.favorite !== favorite);
+    if (!targets.length) {
+      toast(favorite ? "They are all favorites already." : "None of them are favorites.");
+      return;
+    }
+    const n = targets.length.toLocaleString();
+    const s = targets.length === 1 ? "" : "s";
+    if (!window.confirm(`${favorite ? "Favorite" : "Unfavorite"} ${n} character${s}?`)) return;
+    const run = async (ids, value) => {
+      // Paced at about 5 a second, so a big run shows its progress.
+      const progress = ids.length > 10 ? toast(`${value ? "Favoriting" : "Unfavoriting"}… 0 / ${ids.length.toLocaleString()}`, { duration: 24 * 3600 * 1000 }) : null;
+      try {
+        return await CLMData.setFavorites(ids, value, {
+          onProgress: (done, total) => {
+            if (progress) progress.firstChild.textContent = `${value ? "Favoriting" : "Unfavoriting"}… ${done.toLocaleString()} / ${total.toLocaleString()}`;
+          },
+        });
+      } finally {
+        progress?.remove();
+      }
+    };
+    try {
+      const result = await run(targets.map((c) => c.id), favorite);
+      const failed = result.failed.length ? `, ${result.failed.length} failed` : "";
+      if (result.failed.length) marinara.log.error("Bulk favorite: some characters failed", result.failed);
+      toast(`${favorite ? "Favorited" : "Unfavorited"} ${result.updatedIds.length.toLocaleString()} character${result.updatedIds.length === 1 ? "" : "s"}${failed}.`, {
+        error: !!result.failed.length,
+        duration: 12000,
+        action: result.updatedIds.length ? { label: "Undo", run: () => void run(result.updatedIds, !favorite).catch((e) => fail("Undo failed", e)) } : null,
+      });
+    } catch (error) {
+      fail("Bulk favorite failed", error);
+    }
+  }
+
   /** Add or remove one tag on every character in `cards` (the current results). */
   async function bulkTag(cards, mode, label) {
     const tag = label.trim();
@@ -601,5 +638,5 @@ const CLMEdit = (() => {
     document.getElementById("clm-all-tags")?.remove();
   });
 
-  return Object.freeze({ toast, removeTagButton, addTagField, favoriteButton, bulkTag, updateTagDatalist, folderPicker, removeFromFolderButton, deleteCards, deleteButton, keepButton, confirmDialog });
+  return Object.freeze({ toast, removeTagButton, addTagField, favoriteButton, bulkFavorite, bulkTag, updateTagDatalist, folderPicker, removeFromFolderButton, deleteCards, deleteButton, keepButton, confirmDialog });
 })();

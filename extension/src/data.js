@@ -284,6 +284,53 @@ const CLMData = (() => {
     emit();
   }
 
+  /**
+   * Set the favorite flag on many characters. Marinara has no bulk endpoint,
+   * so this is one PATCH per character, one at a time and paced (like deletes)
+   * so Marinara's shared request limit has room for everything else. A "too
+   * many requests" answer waits the time the server asks, then retries.
+   * `onProgress(done, total)` runs after each one. Returns `{ updatedIds, failed }`.
+   */
+  async function setFavorites(ids, favorite, { onProgress = () => {} } = {}) {
+    const result = { updatedIds: [], failed: [] };
+    const gap = 1000 / FAVORITE_PER_SECOND;
+    let emitTimer = 0;
+    let nextStartAt = 0;
+    for (const id of ids) {
+      try {
+        for (let attempt = 0; ; attempt += 1) {
+          const wait = nextStartAt - Date.now();
+          if (wait > 0) await sleep(wait);
+          nextStartAt = Date.now() + gap;
+          try {
+            await request(`/api/characters/${encodeURIComponent(id)}`, {
+              method: "PATCH",
+              headers: WRITE_HEADERS,
+              body: JSON.stringify({ data: { extensions: { fav: favorite } }, skipVersionSnapshot: true }),
+            });
+            break;
+          } catch (error) {
+            if (error.status !== 429 || attempt >= 5) throw error;
+            nextStartAt = Date.now() + Math.min(Math.max(error.retryAfter ?? 5, 1), 90) * 1000;
+          }
+        }
+        result.updatedIds.push(id);
+        patchLocal(id, { favorite });
+        if (!emitTimer) emitTimer = marinara.setTimeout(() => ((emitTimer = 0), emit()), 1000);
+      } catch (error) {
+        result.failed.push({ id, error });
+      }
+      onProgress(result.updatedIds.length + result.failed.length, ids.length);
+    }
+    if (emitTimer) marinara.clearTimeout(emitTimer);
+    if (result.updatedIds.length) {
+      await syncGeneration();
+      afterWrite();
+    }
+    emit();
+    return result;
+  }
+
   /** Marinara refuses to delete its built-in guide character. */
   const PROTECTED_IDS = new Set(["__professor_mari__"]);
 
@@ -297,6 +344,7 @@ const CLMData = (() => {
   const DELETE_PARALLEL = 2;
   const TRANSIENT_RETRIES = [1000, 3000, 8000];
   const DELETE_PER_SECOND = 5;
+  const FAVORITE_PER_SECOND = 5;
   const sleep = (ms) => new Promise((resolve) => marinara.setTimeout(resolve, ms));
 
   /**
@@ -481,6 +529,7 @@ const CLMData = (() => {
     createFolder,
     editTags,
     setFavorite,
+    setFavorites,
     deleteCharacters,
     startDelete,
     charTriage,

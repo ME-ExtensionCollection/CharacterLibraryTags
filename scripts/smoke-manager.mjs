@@ -290,6 +290,25 @@ export default async function ({ withPage, assert, BASE }) {
     await page.click(".clm-bulk button:has-text('Remove tag')");
     await page.waitForFunction(() => document.querySelectorAll(".clm-toast").length >= 2);
     assert.equal(await tagged(), 0);
+
+    // Bulk unfavorite the selection (Favorites only + Select all results), then undo.
+    const favCount = async () => (await (await fetch(`${BASE}/api/characters/catalog?view=summary`)).json()).items.filter((i) => i.favorite).length;
+    await page.click(".clm-clear");
+    await page.fill(".clm-search", "creator:kestrel");
+    await page.click('.clm-icon-btn[title="Favorites only"]');
+    const favKestrel = expectCount({ text: "creator:kestrel", favoritesOnly: true });
+    assert.ok(favKestrel > 0, "mock has favorited kestrel cards");
+    await waitCount(page, favKestrel);
+    const favBefore = await favCount();
+    await page.click('.clm-card[data-index="0"]', { modifiers: ["Control"] });
+    await page.click(".clm-selbar button:has-text('Select all results')");
+    await page.click(".clm-selbar-unfav");
+    await page.waitForSelector(".clm-toast:has-text('Unfavorited')");
+    assert.equal(await favCount(), favBefore - favKestrel);
+    await waitCount(page, 0);
+    await page.click(".clm-toast:has-text('Unfavorited') .clm-toast-action");
+    await waitCount(page, favKestrel);
+    assert.equal(await favCount(), favBefore);
   });
 
   await withPage("manager-saved-searches", async (page) => {

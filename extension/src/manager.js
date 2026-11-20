@@ -1315,6 +1315,15 @@ const CLMManager = (() => {
       folderSlot,
       h("span.clm-selbar-sep"),
       h(
+        "button.clm-btn.clm-selbar-unfav",
+        {
+          attrs: { type: "button", title: "Remove the selected characters from favorites (asks first). Shift-click: favorite them instead." },
+          on: { click: (e) => void CLMEdit.bulkFavorite(selectedCards(), e.shiftKey) },
+        },
+        icon("star"),
+        " Unfav",
+      ),
+      h(
         "button.clm-btn.clm-selbar-scan",
         { attrs: { type: "button", title: "Ask Char Triage's vision model about these cards now (only the questions each still needs). Shift-click: every question again." }, on: { click: (e) => void scanSelected({ all: e.shiftKey }) } },
         "Ask Char Triage",
@@ -1344,6 +1353,7 @@ const CLMManager = (() => {
           lastSignature = "";
           return;
         }
+        node.querySelector(".clm-selbar-unfav").hidden = !cards.some((c) => c.favorite);
         const shown = cards.filter((c) => S.results.includes(c)).length;
         label.textContent = `${plural(cards.length, "selected", "selected")}${shown < cards.length ? ` (${cards.length - shown} hidden by filters)` : ""}`;
         // Rebuild the folder controls only when the selection or folders change.
