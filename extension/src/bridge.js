@@ -113,6 +113,8 @@ const CLMBridge = (() => {
     if (!queryClient) return false;
     try {
       void queryClient.invalidateQueries({ queryKey: ["characters"] });
+      // Folders live under their own key (packages/client/src/hooks/use-characters.ts characterKeys.groups).
+      void queryClient.invalidateQueries({ queryKey: ["character-groups"] });
       return true;
     } catch (error) {
       marinara.log.debug("Could not refresh Marinara's character lists", error);

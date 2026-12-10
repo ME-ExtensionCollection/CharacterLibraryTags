@@ -195,6 +195,31 @@ test("folders: filter, folder: syntax and counts", () => {
   assert.equal(CLM.activeFilterCount({ ...CLM.emptyQuery(), folder: "none" }), 1);
 });
 
+test("folders: nested folders hold their subfolders' characters", () => {
+  const folders = [
+    { id: "f1", name: "Fantasy", characterIds: ["a"] },
+    { id: "f2", name: "Dragons", parentId: "f1", characterIds: ["b"] },
+    { id: "f3", name: "Red", parentId: "f2", characterIds: ["c", "a"] },
+    { id: "f4", name: "Lost", parentId: "gone", characterIds: ["d"] },
+    { id: "x1", name: "Loop A", parentId: "x2", characterIds: [] },
+    { id: "x2", name: "Loop B", parentId: "x1", characterIds: ["e"] },
+  ];
+  const index = CLM.buildIndex(tinyCatalog(), { folders });
+  const q = (patch) => ids(CLM.filter(index, { ...CLM.emptyQuery(), ...patch }));
+  assert.deepEqual(q({ folder: "f1" }), ["a", "b", "c"]);
+  assert.deepEqual(q({ folder: "f2" }), ["a", "b", "c"]);
+  assert.deepEqual(q({ folder: "f3" }), ["a", "c"]);
+  assert.deepEqual(q({ text: "folder:dragons" }), ["a", "b", "c"]);
+  assert.deepEqual(q({ text: "folder:fantasy -folder:red" }), ["b"]);
+  // Direct filing stays as it is: chips and "remove from folder" act on it.
+  assert.deepEqual(index.byId.get("c").folderIds, ["f3"]);
+  assert.equal(index.folderById.get("f1").count, 3);
+  assert.equal(index.folderById.get("f3").path, "Fantasy / Dragons / Red");
+  assert.equal(index.folderById.get("f4").depth, 0);
+  // Tree order, siblings by name; folders in a parent loop come last instead of vanishing.
+  assert.deepEqual(index.folders.map((f) => `${f.depth}:${f.name}`), ["0:Fantasy", "1:Dragons", "2:Red", "0:Lost", "1:Loop A", "1:Loop B"]);
+});
+
 test("source links from Bot Browser, Chub and V3 source fields", () => {
   assert.deepEqual(CLM.sourceLinks({ name: "Alice", extensions: { botBrowserSource: "chub:kestrel/alice-12", chub: { id: "kestrel/alice-12" } } }), [
     { label: "Chub", url: "https://chub.ai/characters/kestrel/alice-12" },

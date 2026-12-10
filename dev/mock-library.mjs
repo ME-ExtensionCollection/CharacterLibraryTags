@@ -225,6 +225,8 @@ function buildFolders(rows) {
   return [
     { id: "folder-favs", name: "Weekend picks", description: "", avatarPath: null, characterIds: pick(3, 41, 40), createdAt: at, updatedAt: at },
     { id: "folder-fantasy", name: "Fantasy crew", description: "", avatarPath: null, characterIds: [...pick(5, 17, 120), "special-0", "deleted-character"], createdAt: at, updatedAt: at },
+    // A subfolder (Marinara nests folders through parentId since #10402).
+    { id: "folder-dragons", name: "Dragons", description: "", avatarPath: null, parentId: "folder-fantasy", characterIds: pick(7, 53, 12), createdAt: at, updatedAt: at },
     { id: "folder-empty", name: "Empty folder", description: "", avatarPath: null, characterIds: [], createdAt: at, updatedAt: at },
   ];
 }
@@ -347,7 +349,7 @@ export function createMockApi(options) {
     if (method === "POST" && path === "/api/characters/groups") {
       if (typeof body?.name !== "string" || !body.name.trim()) return [400, { error: "Name required" }];
       const now = new Date().toISOString();
-      const folder = { id: `folder-${Date.now().toString(36)}-${folders.length}`, name: body.name, description: body.description ?? "", avatarPath: null, characterIds: body.characterIds ?? [], createdAt: now, updatedAt: now };
+      const folder = { id: `folder-${Date.now().toString(36)}-${folders.length}`, name: body.name, description: body.description ?? "", avatarPath: null, characterIds: body.characterIds ?? [], parentId: body.parentId ?? null, createdAt: now, updatedAt: now };
       folders.push(folder);
       return [200, folderRow(folder)];
     }

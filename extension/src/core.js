@@ -66,8 +66,8 @@ const CLM = (() => {
    * @param {{expand?: Map<string, string[]>}} [options]
    *   expand: raw tag key -> effective tag labels (Tag Merger "fold variants"):
    *   a card's effective tags are the union of its tags' expansions.
-   * @param {Array<{id: string, name: string, characterIds: string[]}>} [options.folders]
-   *   Marinara's character folders (character groups); a character can be in several.
+   * @param {Array<{id: string, name: string, parentId?: string|null, characterIds: string[]}>} [options.folders]
+   *   Marinara's character folders (character groups); a character can be in several, and folders nest.
    */
   function buildIndex(items, options = {}) {
     const expand = options.expand ?? null;
@@ -85,6 +85,28 @@ const CLM = (() => {
       }
     }
     const folderById = new Map(folders.map((f) => [f.id, { ...f, nameKey: normalizeTag(f.name ?? "") }]));
+    // Folders nest (Marinara's parentId). A missing parent puts a folder at the top; a loop is cut where it closes.
+    const parentOf = (folder) => (folder.parentId && folderById.has(folder.parentId) ? folder.parentId : null);
+    for (const folder of folderById.values()) {
+      const ancestorIds = [];
+      const seen = new Set([folder.id]);
+      for (let id = parentOf(folder); id && !seen.has(id); id = parentOf(folderById.get(id))) {
+        seen.add(id);
+        ancestorIds.push(id);
+      }
+      folder.ancestorIds = ancestorIds;
+      folder.depth = ancestorIds.length;
+      folder.path = [...ancestorIds].reverse().map((id) => folderById.get(id).name).concat(folder.name).join(" / ");
+    }
+    // A card counts for its folders and the folders those sit inside, as in Marinara's sidebar.
+    const folderTreeOf = (id) => {
+      const tree = new Set();
+      for (const folderId of folderOf.get(id) ?? []) {
+        tree.add(folderId);
+        for (const ancestor of folderById.get(folderId)?.ancestorIds ?? []) tree.add(ancestor);
+      }
+      return tree;
+    };
     const labelUses = new Map(); // key -> Map(label -> uses)
     const cards = [];
     const byId = new Map();
@@ -117,6 +139,7 @@ const CLM = (() => {
       }
       const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : "Unknown";
       const creator = typeof item.creator === "string" ? item.creator.trim() : "";
+      const folderTree = folderTreeOf(item.id);
       const card = {
         id: item.id,
         item,
@@ -134,8 +157,9 @@ const CLM = (() => {
         created: toMs(item.createdAt),
         updated: toMs(item.updatedAt),
         tokens: Number.isFinite(item.tokenEstimate) ? item.tokenEstimate : 0,
-        folderIds: folderOf.get(item.id) ?? [],
-        folderText: (folderOf.get(item.id) ?? []).map((id) => folderById.get(id)?.nameKey ?? "").join("\n"),
+        folderIds: folderOf.get(item.id) ?? [], // folders it is filed in directly
+        folderTree, // those and every folder above them
+        folderText: [...folderTree].map((id) => folderById.get(id)?.nameKey ?? "").join("\n"),
       };
       cards.push(card);
       byId.set(card.id, card);
@@ -155,12 +179,27 @@ const CLM = (() => {
       tags.set(key, { key, label, count });
     }
     for (const [key, count] of imageUses) if (!tags.has(key)) tags.set(key, { key, label: key, count, image: true });
-    // Member counts only for characters that exist (folders can hold deleted ids).
-    const folderList = [...folderById.values()].map((f) => ({
-      ...f,
-      count: (f.characterIds ?? []).filter((id) => byId.has(id)).length,
-    }));
-    folderList.sort((a, b) => collator.compare(a.name ?? "", b.name ?? ""));
+    // Member counts only for characters that exist (folders can hold deleted ids), subfolders included.
+    const counts = new Map();
+    for (const card of cards) for (const id of card.folderTree) counts.set(id, (counts.get(id) ?? 0) + 1);
+    // Tree order: each folder followed by its subfolders, siblings by name.
+    const children = new Map();
+    for (const f of folderById.values()) {
+      const parent = f.ancestorIds[0] ?? null;
+      children.set(parent, [...(children.get(parent) ?? []), f]);
+    }
+    const folderList = [];
+    const placed = new Set();
+    const byName = (a, b) => collator.compare(a.name ?? "", b.name ?? "");
+    const place = (f) => {
+      if (placed.has(f.id)) return;
+      placed.add(f.id);
+      folderList.push({ ...f, count: counts.get(f.id) ?? 0 });
+      for (const child of (children.get(f.id) ?? []).sort(byName)) place(child);
+    };
+    for (const f of (children.get(null) ?? []).sort(byName)) place(f);
+    // Folders in a parent loop never reach the top: list them after the rest.
+    for (const f of [...folderById.values()].sort(byName)) place(f);
     return { cards, byId, tags, folders: folderList, folderById: new Map(folderList.map((f) => [f.id, f])) };
   }
 
@@ -173,7 +212,7 @@ const CLM = (() => {
   //   -#tag -tag:x    excluded tag
   //   ~tag  any:x     at least one of these tags
   //   creator:x       creator contains x       creator:"two words"
-  //   folder:x        in a folder whose name contains x            -folder:x  not in one
+  //   folder:x        in or under a folder whose name contains x  -folder:x  not in or under one
   //   score:5         Char Triage dislike number 0-5   score:4-5  score:>3  score:<=2
   //   score:>0.8      the raw 0-1 score (a decimal point means raw)   score:none  unscored
   //
@@ -381,7 +420,7 @@ const CLM = (() => {
         if (card.folderIds.length) return false;
       } else if (folder === "some") {
         if (!card.folderIds.length) return false;
-      } else if (folder !== null && !card.folderIds.includes(folder)) return false;
+      } else if (folder !== null && !card.folderTree.has(folder)) return false;
       for (const f of folders) if (!card.folderText.includes(f)) return false;
       for (const f of notFolders) if (card.folderText.includes(f)) return false;
       if (scoreTerms.length) {

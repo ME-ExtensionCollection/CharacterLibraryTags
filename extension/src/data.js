@@ -24,7 +24,7 @@ const CLMData = (() => {
   const BULK_CHUNK = 5000;
 
   let items = [];
-  let folders = []; // [{ id, name, description, avatarPath, characterIds: string[] }]
+  let folders = []; // [{ id, name, description, avatarPath, parentId, characterIds: string[] }]
   let generation = null;
   let loaded = false;
   let loading = null;
@@ -220,6 +220,7 @@ const CLMData = (() => {
       name: typeof row.name === "string" && row.name.trim() ? row.name : "Untitled folder",
       description: typeof row.description === "string" ? row.description : "",
       avatarPath: row.avatarPath ?? null,
+      parentId: typeof row.parentId === "string" && row.parentId ? row.parentId : null,
       characterIds: Array.isArray(ids) ? [...new Set(ids.filter((id) => typeof id === "string"))] : [],
     };
   }

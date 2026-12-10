@@ -221,9 +221,9 @@ const CLMEdit = (() => {
     const ids = cards.map((c) => c.id);
     try {
       const { before, changed } = await CLMData.editFolder(folder.id, { add: ids });
-      if (!changed) return toast(`Already in “${folder.name}”.`);
+      if (!changed) return toast(`Already in “${folder.path ?? folder.name}”.`);
       const added = ids.filter((id) => !before.includes(id));
-      toast(`Added ${names(cards.filter((c) => added.includes(c.id)))} to “${folder.name}”.`, {
+      toast(`Added ${names(cards.filter((c) => added.includes(c.id)))} to “${folder.path ?? folder.name}”.`, {
         action: { label: "Undo", run: () => void CLMData.editFolder(folder.id, { remove: added }).catch((e) => fail("Undo failed", e)) },
       });
     } catch (error) {
@@ -235,9 +235,9 @@ const CLMEdit = (() => {
     const ids = cards.map((c) => c.id);
     try {
       const { before, changed } = await CLMData.editFolder(folder.id, { remove: ids });
-      if (!changed) return toast(`Not in “${folder.name}”.`);
+      if (!changed) return toast(`Not in “${folder.path ?? folder.name}”.`);
       const removed = ids.filter((id) => before.includes(id));
-      toast(`Removed ${names(cards.filter((c) => removed.includes(c.id)))} from “${folder.name}”.`, {
+      toast(`Removed ${names(cards.filter((c) => removed.includes(c.id)))} from “${folder.path ?? folder.name}”.`, {
         action: { label: "Undo", run: () => void CLMData.editFolder(folder.id, { add: removed }).catch((e) => fail("Undo failed", e)) },
       });
     } catch (error) {
@@ -256,6 +256,9 @@ const CLMEdit = (() => {
     }
   }
 
+  /** Leading space that shows a subfolder under its parent in a select (plain spaces collapse there). */
+  const folderIndent = (folder) => "\u00a0\u00a0\u00a0".repeat(folder.depth ?? 0);
+
   /**
    * A select that files `cards` into a folder (mode "add", with "New folder…")
    * or takes them out of one (mode "remove", only folders that hold some of them).
@@ -271,7 +274,7 @@ const CLMEdit = (() => {
     for (const f of choices) {
       const n = holding(f);
       const note = cards.length > 1 && n ? ` (${n} of ${cards.length} in it)` : mode === "add" && n ? " (already in)" : "";
-      select.append(h("option", { text: `${f.name}${note}`, value: f.id }));
+      select.append(h("option", { text: `${folderIndent(f)}${f.name}${note}`, value: f.id }));
     }
     if (mode === "add") select.append(h("option", { text: "New folder…", value: "__new" }));
     select.disabled = mode === "remove" && choices.length === 0;
@@ -291,7 +294,7 @@ const CLMEdit = (() => {
     button.type = "button";
     button.className = "clm-chip-remove";
     button.textContent = "×";
-    button.title = `Remove from “${folder.name}”`;
+    button.title = `Remove from “${folder.path ?? folder.name}”`;
     button.setAttribute("aria-label", button.title);
     button.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -638,5 +641,5 @@ const CLMEdit = (() => {
     document.getElementById("clm-all-tags")?.remove();
   });
 
-  return Object.freeze({ toast, removeTagButton, addTagField, favoriteButton, bulkFavorite, bulkTag, updateTagDatalist, folderPicker, removeFromFolderButton, deleteCards, deleteButton, keepButton, confirmDialog });
+  return Object.freeze({ toast, removeTagButton, addTagField, favoriteButton, bulkFavorite, bulkTag, updateTagDatalist, folderPicker, folderIndent, removeFromFolderButton, deleteCards, deleteButton, keepButton, confirmDialog });
 })();

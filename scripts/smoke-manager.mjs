@@ -347,12 +347,19 @@ export default async function ({ withPage, assert, BASE }) {
   await withPage("manager-folders", async (page) => {
     page.on("dialog", (dialog) => dialog.accept("Smoke folder"));
     await openManager(page);
-    // Filter by folder; ids of deleted characters do not count.
+    // Filter by folder; ids of deleted characters do not count; a folder shows its subfolders' characters too.
+    const dragons = await folderMembers("folder-dragons");
     await page.selectOption(".clm-folder-filter", "folder-fantasy");
-    const members = (await folderMembers("folder-fantasy")).filter((id) => index.byId.has(id));
-    await waitCount(page, members.length);
+    const members = new Set([...(await folderMembers("folder-fantasy")), ...dragons].filter((id) => index.byId.has(id)));
+    await waitCount(page, members.size);
+    await page.selectOption(".clm-folder-filter", "folder-dragons");
+    await waitCount(page, dragons.length);
+    // The subfolder sits right under its parent, indented.
+    const labels = await page.$$eval(".clm-folder-filter option", (n) => n.map((o) => o.textContent));
+    const parentAt = labels.findIndex((t) => t.startsWith("Fantasy crew"));
+    assert.match(labels[parentAt + 1], /^\u00a0+Dragons \(\d+\)$/);
     await page.selectOption(".clm-folder-filter", "none");
-    const inSome = new Set([...(await folderMembers("folder-fantasy")), ...(await folderMembers("folder-favs"))]);
+    const inSome = new Set([...(await folderMembers("folder-fantasy")), ...(await folderMembers("folder-favs")), ...dragons]);
     await waitCount(page, index.cards.filter((c) => !inSome.has(c.id)).length);
     await page.selectOption(".clm-folder-filter", "");
     await page.fill(".clm-search", "folder:weekend");

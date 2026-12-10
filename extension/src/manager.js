@@ -718,7 +718,7 @@ const CLMManager = (() => {
     const presetBox = compactSelect(presetSelect, { iconName: "bookmark" });
     const folderBox = compactSelect(folderSelect, {
       iconName: "folder",
-      label: (o) => (o.value === "none" ? "No folder" : o.value === "some" ? "In a folder" : o.value ? (S.index.folderById.get(o.value)?.name ?? "") : ""),
+      label: (o) => (o.value === "none" ? "No folder" : o.value === "some" ? "In a folder" : o.value ? (S.index.folderById.get(o.value)?.path ?? "") : ""),
     });
     sortSelect.title = "Sorted by";
     const toolbar = h(
@@ -1026,7 +1026,7 @@ const CLMManager = (() => {
     node.title = card.creator ? `${card.name}\nby ${card.creator}` : card.name;
     node.classList.toggle("clm-card--selected", card.id === S.selectedId);
     node.classList.toggle("clm-card--checked", S.multi.has(card.id));
-    const folders = card.folderIds.map((id) => S.index.folderById.get(id)?.name).filter(Boolean);
+    const folders = card.folderIds.map((id) => S.index.folderById.get(id)?.path).filter(Boolean);
     node.classList.toggle("clm-card--in-folder", folders.length > 0);
     if (folders.length) node.children[5].title = `In ${folders.join(", ")}`;
     node.classList.toggle("clm-card--fav", card.favorite);
@@ -1255,7 +1255,7 @@ const CLMManager = (() => {
       ["", "All folders"],
       ["none", `In no folder (${unfiled.toLocaleString()})`],
       ["some", `In a folder (${(S.index.cards.length - unfiled).toLocaleString()})`],
-      ...folders.map((f) => [f.id, `${f.name} (${f.count.toLocaleString()})`]),
+      ...folders.map((f) => [f.id, `${CLMEdit.folderIndent(f)}${f.name} (${f.count.toLocaleString()})`]),
     ];
     const signature = options.map(([v, t]) => `${v}=${t}`).join("|");
     if (select.dataset.signature !== signature) {
@@ -1274,7 +1274,7 @@ const CLMManager = (() => {
     const chip = h(
       `span.clm-chip.clm-chip--tag.clm-chip--folder${S.query.folder === id ? ".clm-chip--mandatory" : ""}`,
       {
-        attrs: { title: "Show this folder", tabindex: "0", role: "button" },
+        attrs: { title: folder.depth ? `Show ${folder.path}` : "Show this folder", tabindex: "0", role: "button" },
         on: {
           click: () => {
             S.query.folder = S.query.folder === id ? null : id;
