@@ -341,3 +341,51 @@ test("scanned filter: current, outdated, never (no avatar counts as never)", () 
   assert.equal(q("never", {}).length, 6);
   assert.equal(CLM.activeFilterCount({ ...CLM.emptyQuery(), scanned: "never", kept: "hide" }), 2);
 });
+
+// ── Image counts (CLMMedia) ──
+
+const media = new Map([
+  ["a", { gallery: 12, expressions: 28, fullBody: 2 }],
+  ["b", { gallery: 0, expressions: 0, fullBody: 0 }],
+  ["c", { gallery: 3, expressions: 0, fullBody: 1 }],
+  ["d", { gallery: 40, expressions: 0, fullBody: 0 }],
+  // e and f not counted yet
+]);
+
+test("images: and sprites: terms read the counts; uncounted cards never match", () => {
+  assert.deepEqual(run({ text: "images:>5" }, { media }), ["a", "d"]);
+  assert.deepEqual(run({ text: "images:0" }, { media }), ["b"]);
+  assert.deepEqual(run({ text: "images:2-12" }, { media }), ["a", "c"]);
+  assert.deepEqual(run({ text: "-images:0" }, { media }), ["a", "c", "d"]);
+  assert.deepEqual(run({ text: "sprites:yes" }, { media }), ["a", "c"]);
+  assert.deepEqual(run({ text: "sprites:no" }, { media }), ["b", "d"]);
+  assert.deepEqual(run({ text: "-sprites:yes" }, { media }), ["b", "d"]);
+  assert.deepEqual(run({ text: "sprites:>10" }, { media }), ["a"]);
+  assert.deepEqual(run({ text: "images:>5" }), []);
+  // Still being typed: ignored rather than matching nothing.
+  assert.deepEqual(run({ text: "images:" }, { media }), ["a", "b", "c", "d", "e", "f"]);
+  assert.deepEqual(run({ text: "images:>" }, { media }), ["a", "b", "c", "d", "e", "f"]);
+});
+
+test("images range and sprites toggle filters", () => {
+  assert.deepEqual(run({ images: { min: 3, max: null } }, { media }), ["a", "c", "d"]);
+  assert.deepEqual(run({ images: { min: null, max: 3 } }, { media }), ["b", "c"]);
+  assert.deepEqual(run({ sprites: "yes" }, { media }), ["a", "c"]);
+  assert.deepEqual(run({ sprites: "no" }, { media }), ["b", "d"]);
+  // A saved search from before these fields existed.
+  const old = CLM.emptyQuery();
+  delete old.images;
+  delete old.sprites;
+  assert.deepEqual(ids(CLM.filter(index, old, { media })), ["a", "b", "c", "d", "e", "f"]);
+  assert.equal(CLM.activeFilterCount(old), 0);
+  assert.equal(CLM.activeFilterCount({ ...CLM.emptyQuery(), sprites: "yes", images: { min: 1, max: null }, text: "images:>2" }), 3);
+});
+
+test("image sorts put uncounted cards last", () => {
+  const order = (sort) => CLM.sortCards(index.cards, sort, 1, { media }).map((c) => c.id);
+  assert.deepEqual(order("images-desc"), ["d", "a", "c", "b", "e", "f"]);
+  assert.deepEqual(order("images-asc"), ["b", "c", "a", "d", "e", "f"]);
+  assert.deepEqual(order("sprites-desc"), ["a", "b", "c", "d", "e", "f"]);
+  // No counts at all: plain name order.
+  assert.deepEqual(CLM.sortCards(index.cards, "images-desc", 1).map((c) => c.id), CLM.sortCards(index.cards, "name-asc", 1).map((c) => c.id));
+});

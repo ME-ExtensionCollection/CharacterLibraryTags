@@ -236,7 +236,7 @@ export function createMockApi(options) {
   let folders = buildFolders(rows);
   const folderRow = (f) => ({ ...f, characterIds: JSON.stringify(f.characterIds) });
   let generation = 1;
-  const stats = { requests: [], deletes: 0, rateLimited: 0 };
+  const stats = { requests: [], deletes: 0, rateLimited: 0, media: 0 };
   // Optional Marinara-style rate limit on deletes: `deleteLimit` per second, then 429.
   let deleteLimit = options.deleteLimit ?? 0;
   let deleteWindow = { start: 0, count: 0 };
@@ -325,6 +325,31 @@ export function createMockApi(options) {
     return [200, rowResponse(row)];
   }
 
+  /**
+   * Deterministic gallery and sprites per character id, shaped like Marinara's
+   * GET /api/characters/:id/gallery (rows; versions of one image share a
+   * variantGroupId) and GET /api/sprites/:id ("full_" expressions are full-body).
+   */
+  function mediaFor(id) {
+    const rand = rng([...id].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261));
+    const stacks = rand() < 0.3 ? 0 : 1 + Math.floor(rand() * 40);
+    const gallery = [];
+    for (let i = 0; i < stacks; i++) {
+      const versions = rand() < 0.15 ? 2 + Math.floor(rand() * 3) : 1;
+      for (let v = 0; v < versions; v++) {
+        gallery.push({ id: `${id}-img-${i}-${v}`, characterId: id, variantGroupId: versions > 1 ? `${id}-stack-${i}` : null, createdAt: new Date(Date.UTC(2026, 0, 1, 0, i, v)).toISOString(), url: `/mock-avatar/${id}.svg` });
+      }
+    }
+    const kind = rand();
+    const expressions = kind < 0.2 ? 5 + Math.floor(rand() * 36) : 0;
+    const fullBody = kind < 0.25 ? Math.floor(rand() * 3) + (kind >= 0.2 ? 1 : 0) : 0;
+    const sprites = [
+      ...Array.from({ length: expressions }, (_, i) => ({ expression: `expr_${i}`, filename: `expr_${i}.png` })),
+      ...Array.from({ length: fullBody }, (_, i) => ({ expression: `full_${i}`, filename: `full_${i}.png` })),
+    ];
+    return { gallery, sprites };
+  }
+
   function rowResponse(row) {
     return { id: row.id, data: JSON.stringify(row.data), comment: row.comment, avatarPath: row.avatarPath, createdAt: row.createdAt, updatedAt: row.updatedAt };
   }
@@ -364,6 +389,18 @@ export function createMockApi(options) {
         folder.updatedAt = new Date().toISOString();
         return [200, folderRow(folder)];
       }
+    }
+    const gallery = path.match(/^\/api\/characters\/([^/]+)\/gallery$/);
+    if (gallery && method === "GET") {
+      const id = decodeURIComponent(gallery[1]);
+      stats.media += 1;
+      if (!rows.some((r) => r.id === id)) return [404, { error: "Character not found" }];
+      return [200, mediaFor(id).gallery];
+    }
+    const sprites = path.match(/^\/api\/sprites\/([^/]+)$/);
+    if (sprites && method === "GET") {
+      stats.media += 1;
+      return [200, mediaFor(decodeURIComponent(sprites[1])).sprites];
     }
     const match = path.match(/^\/api\/characters\/([^/]+)$/);
     if (match) {
@@ -406,6 +443,7 @@ export function createMockApi(options) {
       deleteWindow = { start: 0, count: 0 };
       stats.deletes = 0;
       stats.rateLimited = 0;
+      stats.media = 0;
       rows = buildLibrary(next);
       folders = buildFolders(rows);
       bump();

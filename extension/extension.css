@@ -239,6 +239,7 @@
   --clm-panel: color-mix(in srgb, var(--card, #141414) 92%, transparent);
   --clm-raised: color-mix(in srgb, var(--foreground, #ddd) 6%, transparent);
   --clm-gold: #e6b422;
+  --clm-sprite: #22b07d;
   --clm-danger: var(--destructive, #ff6b9d);
   display: flex;
   flex-direction: column;
@@ -856,21 +857,62 @@
   font-weight: 600;
 }
 
+/* Favorite star: inline before the name (the top-right corner is the image count). */
 .clm-card-fav {
-  position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
   display: none;
+  margin-right: 0.2rem;
   color: var(--clm-gold);
-  filter: drop-shadow(0 0 2px rgb(0 0 0 / 0.8));
+  vertical-align: -0.1rem;
 }
 
 .clm-card-fav .clm-icon {
+  width: 0.85rem;
+  height: 0.85rem;
   fill: currentColor;
 }
 
 .clm-card--fav .clm-card-fav {
+  display: inline-block;
+}
+
+/* Gallery image count, top right. Green: has expressions; green outline: full-body sprites only. */
+.clm-card-images {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: none;
+  min-width: 1.3rem;
+  padding: 0 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 0.4rem;
+  background: rgb(0 0 0 / 0.65);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.2rem;
+  text-align: center;
+}
+
+.clm-card-images:not([data-state=""]) {
   display: block;
+}
+
+.clm-card-images[data-state="zero"] {
+  color: rgb(255 255 255 / 0.55);
+  font-weight: 600;
+}
+
+.clm-card-images[data-state="expr"] {
+  background: var(--clm-sprite);
+}
+
+.clm-card-images[data-state="full"] {
+  border-color: var(--clm-sprite);
+  color: color-mix(in srgb, var(--clm-sprite) 50%, #fff);
+}
+
+.clm-media-status {
+  font-size: 0.75rem;
 }
 
 .clm-card-name {

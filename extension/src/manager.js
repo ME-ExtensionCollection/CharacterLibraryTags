@@ -173,6 +173,11 @@ const CLMManager = (() => {
     triageDecisions: null, // Char Triage: card id -> latest decision (kept cards show a check)
     triageHints: null, // Char Triage: card id -> 0..1 hint from card tags/creator, unscanned cards only
     triageStatus: null, // Char Triage: card id -> "current" | "outdated" | "no-avatar"
+    // Gallery / sprite counts (CLMMedia). Badges read the live map; while the counts sort or
+    // filter the list it uses a snapshot, and new counts wait behind a button.
+    showImageCounts: true,
+    mediaSnap: null,
+    mediaPending: false,
     viewed: new Set(), // opened in the details pane this session (implied keeps on close)
     multi: new Set(), // ids picked with Ctrl/Shift-click or the card checkboxes
     anchorId: null, // last plain or Ctrl click, for Shift-click ranges
@@ -204,7 +209,7 @@ const CLMManager = (() => {
       if (Number.isFinite(saved.cardWidth)) {
         S.cardWidth = Math.min(CARD_WIDTH.max, Math.max(CARD_WIDTH.min, saved.cardWidth));
       }
-      for (const key of ["showTagRows", "showAdvanced", "showCloud", "canonicalOnly", "foldVariants"]) {
+      for (const key of ["showTagRows", "showAdvanced", "showCloud", "canonicalOnly", "foldVariants", "showImageCounts"]) {
         if (typeof saved[key] === "boolean") S[key] = saved[key];
       }
     } catch (error) {
@@ -224,6 +229,7 @@ const CLMManager = (() => {
         showCloud: S.showCloud,
         canonicalOnly: S.canonicalOnly,
         foldVariants: S.foldVariants,
+        showImageCounts: S.showImageCounts,
       };
       marinara.storage.patch({ [PREFS_KEY]: prefs }).catch((error) => marinara.log.warn("Could not save preferences", error));
     }, 400);
@@ -231,7 +237,8 @@ const CLMManager = (() => {
 
   // ── Saved searches (ACM presets) ──
 
-  const sameQuery = (preset) => JSON.stringify(preset.query) === JSON.stringify(S.query) && preset.sort === S.sort;
+  // Presets saved before a query field existed still match (the field takes its empty value).
+  const sameQuery = (preset) => JSON.stringify({ ...CLM.emptyQuery(), ...preset.query }) === JSON.stringify(S.query) && preset.sort === S.sort;
 
   function renderPresets() {
     const select = ui.presetSelect;
@@ -671,6 +678,11 @@ const CLMManager = (() => {
       { attrs: { type: "button", title: "Char Triage has new scores or picture tags. Apply them (the results may change).", hidden: true }, on: { click: () => applyScores() } },
       "New Char Triage results",
     );
+    const mediaButton = h(
+      "button.clm-btn.clm-on.clm-media-pending",
+      { attrs: { type: "button", title: "More gallery and sprite counts came in. Apply them (the results may change).", hidden: true }, on: { click: () => applyMedia() } },
+      "New image counts",
+    );
     const favButton = iconButton("star", "Favorites only", () => {
       S.query.favoritesOnly = !S.query.favoritesOnly;
       update();
@@ -731,7 +743,7 @@ const CLMManager = (() => {
         toggleButton("sliders", "More filters", "showAdvanced"),
         toggleButton("hash", "Tag cloud", "showCloud"),
       ),
-      h("div.clm-toolbar-group", {}, sortSelect, reshuffle, scoresButton),
+      h("div.clm-toolbar-group", {}, sortSelect, reshuffle, scoresButton, mediaButton),
       h("div.clm-toolbar-group.clm-grow", {}, scopeBox, searchWrap, presetBox),
       h(
         "div.clm-toolbar-group",
@@ -785,7 +797,7 @@ const CLMManager = (() => {
      * ([value, mark, title]); right-click goes back. Shown only with Char
      * Triage running (or while on, so it can be turned off).
      */
-    function cycleToggle(key, label, states, extraClass) {
+    function cycleToggle(key, label, states, extraClass, { always = false } = {}) {
       const button = h(`button.clm-btn.clm-cycle-toggle.${extraClass}`, { attrs: { type: "button" } });
       const step = (by) => {
         const at = states.findIndex(([v]) => v === (S.query[key] ?? null));
@@ -804,7 +816,7 @@ const CLMManager = (() => {
         button.title = `${title} (right-click: back)`;
         button.setAttribute("aria-label", title);
         button.classList.toggle("clm-on", !!S.query[key]);
-        group.hidden = !CLMData.charTriage() && !S.query[key];
+        group.hidden = !always && !CLMData.charTriage() && !S.query[key];
       };
       return { group, render };
     }
@@ -832,10 +844,61 @@ const CLMManager = (() => {
       "clm-scanned",
     );
     const keptToggle = h("div.clm-adv-pair", {}, keptCycle.group, scannedCycle.group);
+    // Sprites: blank (any) -> ✓ (has expressions or full-body sprites) -> ✗ (none).
+    const spritesCycle = cycleToggle(
+      "sprites",
+      "Sprites",
+      [
+        [null, "", "Sprites or not: all cards (click: only cards with sprites)"],
+        ["yes", "✓", "Only cards with expressions or full-body sprites (click: only cards without)"],
+        ["no", "✗", "Only cards without sprites (click: all cards)"],
+      ],
+      "clm-sprites",
+      { always: true },
+    );
     const renderKeptToggle = () => {
       keptCycle.render();
       scannedCycle.render();
+      spritesCycle.render();
     };
+
+    // Image counts: the range filter, the badge switch and how far counting got.
+    const mediaStatus = h("span.clm-muted.clm-media-status");
+    const recountButton = h("button.clm-btn.clm-link", {
+      text: "Recount",
+      attrs: { type: "button", title: "Forget the saved counts and count every character again (2 requests each, a few a second)" },
+      on: {
+        click: () => {
+          if (!window.confirm("Forget every saved gallery and sprite count and count them again? This takes a while for a big library.")) return;
+          S.mediaSnap = null;
+          S.mediaPending = false;
+          lastMediaOrderKey = "";
+          void CLMMedia.clear().then(update);
+        },
+      },
+    });
+    const imageCountsBox = h("input", {
+      attrs: { type: "checkbox" },
+      on: {
+        change: (e) => {
+          S.showImageCounts = e.target.checked;
+          savePrefs();
+          update();
+        },
+      },
+    });
+    const mediaGroup = h(
+      "div.clm-adv-group.clm-media-group",
+      {},
+      h("span.clm-label", { text: "Images" }),
+      bound(numberInput("min", (v) => ((S.query.images = { ...(S.query.images ?? {}), min: v }), update())), () => S.query.images?.min ?? null),
+      h("span", { text: "–" }),
+      bound(numberInput("max", (v) => ((S.query.images = { ...(S.query.images ?? {}), max: v }), update())), () => S.query.images?.max ?? null),
+      spritesCycle.group,
+      h("label.clm-check", { attrs: { title: "Gallery image count in the top-right corner of each card, colored when the card has sprites" } }, imageCountsBox, " Show image counts"),
+      mediaStatus,
+      recountButton,
+    );
 
     // Advanced filters
     const advanced = h(
@@ -879,6 +942,7 @@ const CLMManager = (() => {
         " Untagged only",
       ),
       keptToggle,
+      mediaGroup,
       bulkTagGroup(),
     );
 
@@ -927,6 +991,9 @@ const CLMManager = (() => {
       renderKeptToggle,
       triageButton,
       scoresButton,
+      mediaButton,
+      mediaStatus,
+      imageCountsBox,
       count,
       clearButton,
       widthSlider,
@@ -999,12 +1066,15 @@ const CLMManager = (() => {
       media.append(placeholder(card));
     }
     const star = h("span.clm-card-fav", { attrs: { title: "Favorite" } }, icon("star"));
-    const name = h("div.clm-card-name");
+    // The favorite star sits before the name; the top-right corner is the image count.
+    const name = h("div.clm-card-name", {}, star, h("span.clm-card-name-text"));
     const meta = h("div.clm-card-meta");
     const check = h("button.clm-card-check", { attrs: { type: "button", tabindex: "-1", "aria-label": "Select" } }, icon("check"));
     const folder = h("span.clm-card-folder", {}, icon("folder"));
     const score = h("span.clm-card-score");
-    node.append(media, star, name, meta, check, folder, score);
+    const images = h("span.clm-card-images", { attrs: { "data-state": "" } });
+    // Order matters: updateCard reads these by index.
+    node.append(media, name, meta, check, folder, score, images);
     return node;
   }
 
@@ -1018,17 +1088,17 @@ const CLMManager = (() => {
       node.setAttribute("aria-posinset", String(index + 1));
       node.setAttribute("aria-setsize", String(S.results.length));
     }
-    const name = node.children[2];
+    const name = node.children[1].lastChild;
     if (name.textContent !== card.name) name.textContent = card.name;
     name.style.color = card.item.nameColor ?? "";
     const meta = `${plural(card.tagCount, "tag")} · ${formatTokens(card.tokens)} tok`;
-    if (node.children[3].textContent !== meta) node.children[3].textContent = meta;
+    if (node.children[2].textContent !== meta) node.children[2].textContent = meta;
     node.title = card.creator ? `${card.name}\nby ${card.creator}` : card.name;
     node.classList.toggle("clm-card--selected", card.id === S.selectedId);
     node.classList.toggle("clm-card--checked", S.multi.has(card.id));
     const folders = card.folderIds.map((id) => S.index.folderById.get(id)?.path).filter(Boolean);
     node.classList.toggle("clm-card--in-folder", folders.length > 0);
-    if (folders.length) node.children[5].title = `In ${folders.join(", ")}`;
+    if (folders.length) node.children[4].title = `In ${folders.join(", ")}`;
     node.classList.toggle("clm-card--fav", card.favorite);
     const score = S.scores?.get(card.id);
     // Kept (marked fine) cards show a check instead of their number, so cleared false positives stand out.
@@ -1036,7 +1106,7 @@ const CLMManager = (() => {
     // Not scanned: an outlined "?N" hint from card tags and creator, never a plain number.
     const hint = score === undefined ? S.triageHints?.get(card.id) : undefined;
     const band = kept ? "kept" : score !== undefined ? String(CLM.scoreBand(score)) : hint !== undefined ? `?${CLM.scoreBand(hint)}` : "";
-    const badge = node.children[6];
+    const badge = node.children[5];
     if (badge.dataset.band !== band) {
       badge.dataset.band = band;
       badge.textContent = kept ? "✓" : band;
@@ -1048,7 +1118,29 @@ const CLMManager = (() => {
             ? `Not scanned. Hint from card tags and creator: ${CLM.scoreBand(hint)} of 5. Worth scanning? (Ask Char Triage)`
             : "";
     }
+    updateImageBadge(node.children[6], card);
     node.setAttribute("aria-selected", String(card.id === S.selectedId));
+  }
+
+  /** "12 gallery images · 28 expressions · 2 full-body sprites" */
+  function describeMedia(m) {
+    const parts = [plural(m.gallery, "gallery image")];
+    if (m.expressions) parts.push(plural(m.expressions, "expression"));
+    if (m.fullBody) parts.push(plural(m.fullBody, "full-body sprite"));
+    if (!m.expressions && !m.fullBody) parts.push("no sprites");
+    return parts.join(" · ");
+  }
+
+  /** Top-right count: gallery images; the color says whether there are sprites. */
+  function updateImageBadge(badge, card) {
+    const m = CLMMedia.counts().get(card.id);
+    if (S.showImageCounts || mediaShape()) CLMMedia.want(card.id, "visible");
+    const state = !S.showImageCounts || !m ? "" : m.expressions ? "expr" : m.fullBody ? "full" : m.gallery ? "none" : "zero";
+    const text = state ? String(m.gallery) : "";
+    if (badge.dataset.state === state && badge.textContent === text) return;
+    badge.dataset.state = state;
+    badge.textContent = text;
+    badge.title = state ? describeMedia(m) : "";
   }
 
   /**
@@ -1162,6 +1254,107 @@ const CLMManager = (() => {
     /(^|[\s#~-])image:/iu.test(S.query.text ?? "") ||
     [...chipKeys()].some(CLM.isImageTag) ||
     !!S.query.scanned;
+
+  // ── Gallery / sprite counts ──
+
+  /** Do the counts decide what is shown or where (so new ones would move cards under you)? */
+  const mediaFiltering = () =>
+    /(^|\s)-?(images|sprites):\S/iu.test(S.query.text ?? "") ||
+    S.query.sprites === "yes" ||
+    S.query.sprites === "no" ||
+    (S.query.images?.min ?? null) !== null ||
+    (S.query.images?.max ?? null) !== null;
+  const mediaShape = () => CLM.MEDIA_SORTS.includes(S.sort) || mediaFiltering();
+
+  /** The counts filters and sorts read: a snapshot while they shape the list, else the live map. */
+  function mediaForResults() {
+    if (!mediaShape()) {
+      S.mediaSnap = null;
+      S.mediaPending = false;
+      return CLMMedia.counts();
+    }
+    S.mediaSnap ??= new Map(CLMMedia.counts());
+    return S.mediaSnap;
+  }
+
+  function applyMedia() {
+    S.mediaSnap = new Map(CLMMedia.counts());
+    S.mediaPending = false;
+    update();
+  }
+
+  // New counts touch only what shows them: a full render() would also refresh an open
+  // suggestion list and the results under you.
+  CLMMedia.subscribe((changedIds) => {
+    if (!S.built || !S.open) return;
+    if (S.mediaSnap && !S.mediaPending && mediaChangeMatters(changedIds)) {
+      S.mediaPending = true;
+      ui.mediaButton.hidden = false;
+    }
+    const card = S.selectedId ? S.index.byId.get(S.selectedId) : null;
+    if (card && ui.detailsImages) ui.detailsImages.textContent = detailsMediaText(card);
+    ui.grid.refresh();
+    renderStatus();
+  });
+
+  /** Would these new counts change the results? A sort only reorders cards already shown; a filter can let others in. */
+  function mediaChangeMatters(changedIds) {
+    if (!changedIds) return true;
+    if (mediaFiltering()) return changedIds.size > 0;
+    const shown = new Set(S.results.map((c) => c.id));
+    for (const id of changedIds) if (shown.has(id)) return true;
+    return false;
+  }
+
+  let lastMediaOrderKey = "";
+  let lastMediaIndex = null;
+  /** Count in the background: this view's results first, then everyone else. Off when nobody needs it. */
+  function syncMediaOrder(scrollKey) {
+    const on = S.showImageCounts || mediaShape();
+    const key = on ? scrollKey : "off";
+    if (key === lastMediaOrderKey && S.index === lastMediaIndex) return;
+    lastMediaOrderKey = key;
+    lastMediaIndex = S.index;
+    if (!on) return CLMMedia.setOrder(null);
+    const seen = new Set();
+    const ids = [];
+    for (const card of S.results) (seen.add(card.id), ids.push(card.id));
+    for (const card of S.index.cards) if (!seen.has(card.id)) ids.push(card.id);
+    CLMMedia.setOrder(ids);
+  }
+
+  let baseStatus = "";
+  /** The toolbar count (plus counting progress) and the More filters counts line. */
+  function renderStatus() {
+    const total = S.index.cards.length;
+    const progress = total && !S.loadError && (S.showAdvanced || mediaShape()) ? mediaProgress() : null;
+    let status = baseStatus;
+    if (progress && mediaShape() && progress.counted < total) {
+      status += ` · counting images ${progress.counted.toLocaleString()}/${total.toLocaleString()}`;
+    }
+    if (ui.count.textContent !== status) ui.count.textContent = status;
+    if (progress && S.showAdvanced) {
+      ui.mediaStatus.textContent =
+        progress.counted < total
+          ? `Counted ${progress.counted.toLocaleString()} of ${total.toLocaleString()}${S.showImageCounts || mediaShape() ? "" : " (paused while counts are hidden)"}`
+          : `All ${total.toLocaleString()} counted`;
+      ui.mediaStatus.title =
+        "Gallery and sprite counts take 2 requests per character, a few a second, while the manager is open. They are saved in this browser and checked again when a card on screen was edited or is a week old.";
+    }
+  }
+
+  /** How many of the library are counted, for the More filters line and the toolbar. */
+  function mediaProgress() {
+    const counts = CLMMedia.counts();
+    let counted = 0;
+    for (const card of S.index.cards) if (counts.has(card.id)) counted += 1;
+    return { counted, total: S.index.cards.length };
+  }
+
+  function detailsMediaText(card) {
+    const m = CLMMedia.counts().get(card.id);
+    return m ? describeMedia(m) : "counting…";
+  }
 
   /** Decisions are never held back: a Keep should show its check at once. */
   function loadDecisions() {
@@ -1487,6 +1680,8 @@ const CLMManager = (() => {
         )
       : null;
     const summary = h("p.clm-details-summary", { text: item.summary ?? "" });
+    const imagesInfo = infoItem("Images", detailsMediaText(card), "Gallery images (one per version stack) and sprites");
+    ui.detailsImages = imagesInfo.lastChild; // refreshed in place as counts arrive
 
     ui.details.replaceChildren(
       h(
@@ -1505,6 +1700,7 @@ const CLMManager = (() => {
             infoItem("Updated", formatDate(card.updated), item.updatedAt),
             infoItem("Tokens", `~${card.tokens.toLocaleString()}`, "Marinara's estimate for the whole card"),
             infoItem("Tags", String(card.rawTagCount)),
+            imagesInfo,
           ),
           actions,
           tags,
@@ -1519,6 +1715,7 @@ const CLMManager = (() => {
       drawers,
     );
 
+    CLMMedia.want(card.id, "detail");
     // Full text is loaded lazily, after the selection settles.
     const token = ++detailToken;
     marinara.clearTimeout(detailTimer);
@@ -1645,8 +1842,9 @@ const CLMManager = (() => {
   function compute() {
     if (S.indexedItems !== CLMData.items || S.indexedFolders !== CLMData.folders || S.indexedImageTags !== S.imageTags) rebuildIndex();
     scheduleServerSearch();
-    const filtered = CLM.filter(S.index, S.query, { serverIds: S.serverIds, scores: S.scores, decisions: S.triageDecisions, scanStatus: S.triageStatus });
-    S.results = CLM.sortCards(filtered, S.sort, S.seed, { scores: S.scores });
+    const media = mediaForResults();
+    const filtered = CLM.filter(S.index, S.query, { serverIds: S.serverIds, scores: S.scores, decisions: S.triageDecisions, scanStatus: S.triageStatus, media });
+    S.results = CLM.sortCards(filtered, S.sort, S.seed, { scores: S.scores, media });
     S.facets = CLM.facetCounts(S.results);
   }
 
@@ -1669,6 +1867,8 @@ const CLMManager = (() => {
     ui.triageButton.hidden = !CLMData.charTriage();
     ui.renderKeptToggle();
     ui.scoresButton.hidden = !S.scoresPending;
+    ui.mediaButton.hidden = !S.mediaPending;
+    ui.imageCountsBox.checked = S.showImageCounts;
     ui.scopeSelect.value = q.scope;
     ui.scopeBox.sync();
     if (document.activeElement !== ui.searchInput && ui.searchInput.value !== q.text) ui.searchInput.value = q.text;
@@ -1694,7 +1894,8 @@ const CLMManager = (() => {
       status += S.serverError ? " · text search failed" : S.serverIds === null ? " · searching card text…" : "";
     }
     if (S.loadError) status = S.loadError;
-    ui.count.textContent = status;
+    baseStatus = status;
+    renderStatus();
     ui.count.title = S.serverError || S.loadError || `${S.results.length.toLocaleString()} of ${plural(total, "character")} shown`;
     ui.clearButton.hidden = active === 0;
     renderFolderSelect();
@@ -1721,6 +1922,7 @@ const CLMManager = (() => {
       while (viewAnchors.size > VIEW_MEMORY) viewAnchors.delete(viewAnchors.keys().next().value);
     }
     lastScrollKey = scrollKey;
+    syncMediaOrder(scrollKey);
     // Same view: hold the top card (deletes above it do not shift you). New view:
     // back to where you left it, or the top.
     ui.grid.setItems(S.results, { keepScroll: sameView, anchor: sameView ? here : viewAnchors.get(scrollKey) });
@@ -1816,6 +2018,7 @@ const CLMManager = (() => {
       }
       if (S.foldVariants && CLMData.tagMerger().available) S.expand = await CLMData.tagExpansion(CLM.normalizeTag);
       rebuildIndex();
+      void CLMMedia.load().then(() => CLMMedia.prune(new Set(CLMData.items.map((item) => item.id))));
     } catch (error) {
       S.loadError = `Could not load characters: ${error.message}`;
       marinara.log.error("Character Manager could not load the library", error);
@@ -1834,6 +2037,12 @@ const CLMManager = (() => {
     S.open = true;
     ui.lock.hidden = false;
     loadScores();
+    CLMMedia.start({
+      updated: (id) => S.index.byId.get(id)?.updated ?? 0,
+      // The index lags a delete by a frame; the catalog drops deleted cards at once.
+      has: (id) => S.index.byId.has(id) && !CLMData.wasDeleted(id),
+    });
+    void CLMMedia.load().then(update);
     unsubscribe ??= CLMData.subscribe(() => {
       S.detailsDirty = true;
       update();
@@ -1848,6 +2057,7 @@ const CLMManager = (() => {
     if (!S.open) return;
     S.open = false;
     ui.lock.hidden = true;
+    CLMMedia.stop();
     marinara.clearTimeout(detailTimer);
     if (!hiding) recordImpliedKeeps();
   }
@@ -1889,6 +2099,7 @@ const CLMManager = (() => {
     marinara.clearTimeout(serverTimer);
     marinara.clearTimeout(detailTimer);
     marinara.clearTimeout(prefsTimer);
+    CLMMedia.stop();
     ui.grid?.destroy();
     ui.lock?.remove();
   });

@@ -71,7 +71,7 @@ async function handle(req, res) {
     return sendJson(res, 200, { count: api.rows.length });
   }
   if (url.pathname === "/__mock/stats") {
-    return sendJson(res, 200, { deletes: api.stats.deletes, rateLimited: api.stats.rateLimited, maxDeletesInFlight });
+    return sendJson(res, 200, { deletes: api.stats.deletes, rateLimited: api.stats.rateLimited, media: api.stats.media, maxDeletesInFlight });
   }
   if (url.pathname === "/__mock/requests") return sendJson(res, 200, api.stats.requests.splice(0));
   if (url.pathname.startsWith("/mock-avatar/")) {

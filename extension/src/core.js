@@ -35,7 +35,13 @@ const CLM = (() => {
     favorites: "Favorites first",
     random: "Random",
     "dislike-desc": "Likely disliked first",
+    "images-desc": "Most images",
+    "images-asc": "Fewest images",
+    "sprites-desc": "Most expressions",
   });
+
+  /** Sorts that read gallery / sprite counts (CLMMedia). */
+  const MEDIA_SORTS = Object.freeze(["images-desc", "images-asc", "sprites-desc"]);
 
   function emptyQuery() {
     return {
@@ -51,6 +57,8 @@ const CLM = (() => {
       tagCount: { min: null, max: null },
       tokens: { min: null, max: null },
       created: { from: null, to: null }, // ms timestamps
+      images: { min: null, max: null }, // gallery image count (CLMMedia); uncounted cards never match a range
+      sprites: null, // null = any, "yes" = has expressions or full-body sprites, "no" = none
       folder: null, // null = any, "none" = in no folder, "some" = in a folder, or a folder id
     };
   }
@@ -215,10 +223,13 @@ const CLM = (() => {
   //   folder:x        in or under a folder whose name contains x  -folder:x  not in or under one
   //   score:5         Char Triage dislike number 0-5   score:4-5  score:>3  score:<=2
   //   score:>0.8      the raw 0-1 score (a decimal point means raw)   score:none  unscored
+  //   images:>5       gallery images  images:0  images:2-10  images:<=3
+  //   sprites:yes     has expressions or full-body sprites   sprites:no   sprites:>10 (expressions)
+  //   Cards whose images were not counted yet match no images: / sprites: term.
   //
   // Tag tokens become chips in the UI (takeTagTokens); the rest stays as text.
 
-  const TOKEN = /(-|!)?(#|~|tag:|any:|creator:|folder:|score:)?(?:"([^"]*)"?|(\S+))/giu;
+  const TOKEN = /(-|!)?(#|~|tag:|any:|creator:|folder:|score:|images:|sprites:)?(?:"([^"]*)"?|(\S+))/giu;
 
   /** @returns {Array<{kind: string, value: string, start: number, end: number, closed: boolean}>} */
   function tokenize(text) {
@@ -234,11 +245,13 @@ const CLM = (() => {
       else if (prefix === "creator:") kind = neg ? "notCreator" : "creator";
       else if (prefix === "folder:") kind = neg ? "notFolder" : "folder";
       else if (prefix === "score:") kind = neg ? "notScore" : "score";
+      else if (prefix === "images:") kind = neg ? "notImages" : "images";
+      else if (prefix === "sprites:") kind = neg ? "notSprites" : "sprites";
       else kind = neg ? "notText" : "text";
       // A lone "-", "#" or "~" is a token still being typed.
       if ((kind === "text" || kind === "notText") && /^[-!#~"]*$/u.test(value)) continue;
       // So is a bare prefix ("creator:", "score:") with nothing after it yet.
-      if ((kind === "text" || kind === "notText") && /^(tag|any|creator|folder|score):$/iu.test(value)) continue;
+      if ((kind === "text" || kind === "notText") && /^(tag|any|creator|folder|score|images|sprites):$/iu.test(value)) continue;
       out.push({ kind, value, start: m.index, end: m.index + whole.length, closed });
     }
     return out;
@@ -289,13 +302,43 @@ const CLM = (() => {
   }
 
   /**
+   * `images:` / `sprites:` values: a whole-number range like `score:` bands
+   * (`5`, `>5`, `2-10`, `<=3`), or for sprites `yes` / `no`. Null while unreadable.
+   */
+  function parseCount(value, { yesNo = false } = {}) {
+    const v = String(value).trim().toLowerCase();
+    if (yesNo && (v === "yes" || v === "y" || v === "true")) return { has: true };
+    if (yesNo && (v === "no" || v === "n" || v === "false" || v === "none")) return { has: false };
+    if (/\./u.test(v)) return null;
+    const range = parseScore(v);
+    return range && !range.none ? range : null;
+  }
+
+  /** A gallery / sprite count against a parseCount() range. */
+  function countMatches(range, n) {
+    if (range.minOpen ? n <= range.min : n < range.min) return false;
+    if (range.maxOpen ? n >= range.max : n > range.max) return false;
+    return true;
+  }
+
+  /**
    * Split the search text into text terms and structured filters.
    * Tag tokens are kept here too, so a query typed by hand still filters before
    * the UI turns them into chips.
    */
   function parseSearch(text) {
-    const parsed = { words: [], notWords: [], mandatory: [], anyOf: [], excluded: [], creators: [], notCreators: [], folders: [], notFolders: [], scores: [] };
+    const parsed = { words: [], notWords: [], mandatory: [], anyOf: [], excluded: [], creators: [], notCreators: [], folders: [], notFolders: [], scores: [], images: [], sprites: [] };
     for (const token of tokenize(text)) {
+      if (token.kind === "images" || token.kind === "notImages") {
+        const range = parseCount(token.value);
+        if (range) parsed.images.push({ ...range, negate: token.kind === "notImages" });
+        continue;
+      }
+      if (token.kind === "sprites" || token.kind === "notSprites") {
+        const range = parseCount(token.value, { yesNo: true });
+        if (range) parsed.sprites.push({ ...range, negate: token.kind === "notSprites" });
+        continue;
+      }
       if (token.kind === "score" || token.kind === "notScore") {
         const range = parseScore(token.value);
         if (range) parsed.scores.push({ ...range, negate: token.kind === "notScore" });
@@ -368,6 +411,9 @@ const CLM = (() => {
    *   decisions: Char Triage's latest decision per card, for query.kept.
    *   scanStatus: Char Triage's scan status per card ("current" | "outdated" |
    *   "no-avatar"; missing = never scanned), for query.scanned.
+   *   media: gallery / sprite counts per card ({ gallery, expressions, fullBody }),
+   *   for query.images, query.sprites and images: / sprites: terms. A card
+   *   without counts matches none of them.
    */
   function compile(query, extra = {}) {
     const parsed = parseSearch(query.text ?? "");
@@ -390,6 +436,13 @@ const CLM = (() => {
     const folder = query.folder ?? null;
     const created = query.created ?? {};
     const createdRange = { min: created.from ?? null, max: created.to ?? null };
+    const imageRange = query.images ?? null;
+    const imageRangeOn = imageRange && (imageRange.min !== null && imageRange.min !== undefined || imageRange.max !== null && imageRange.max !== undefined);
+    const spritesWanted = query.sprites === "yes" || query.sprites === "no" ? query.sprites : null;
+    const imageTerms = parsed.images;
+    const spriteTerms = parsed.sprites;
+    const usesMedia = imageRangeOn || spritesWanted || imageTerms.length || spriteTerms.length;
+    const media = extra.media ?? null;
 
     return (card) => {
       if (query.favoritesOnly && !card.favorite) return false;
@@ -423,6 +476,18 @@ const CLM = (() => {
       } else if (folder !== null && !card.folderTree.has(folder)) return false;
       for (const f of folders) if (!card.folderText.includes(f)) return false;
       for (const f of notFolders) if (card.folderText.includes(f)) return false;
+      if (usesMedia) {
+        const m = media?.get(card.id);
+        if (!m) return false;
+        if (imageRangeOn && !inRange(m.gallery, imageRange)) return false;
+        const hasSprites = m.expressions + m.fullBody > 0;
+        if (spritesWanted && hasSprites !== (spritesWanted === "yes")) return false;
+        for (const range of imageTerms) if (countMatches(range, m.gallery) === range.negate) return false;
+        for (const range of spriteTerms) {
+          const hit = "has" in range ? hasSprites === range.has : countMatches(range, m.expressions);
+          if (hit === range.negate) return false;
+        }
+      }
       if (scoreTerms.length) {
         if (!scores) return false;
         const score = scores.get(card.id);
@@ -465,10 +530,25 @@ const CLM = (() => {
 
   const byName = (a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-  /** `scores` (Char Triage, id -> 0..1) is only read by "dislike-desc"; unscored cards go last, newest first. */
-  function sortCards(cards, sort, seed = 1, { scores = null } = {}) {
+  /**
+   * `scores` (Char Triage, id -> 0..1) is only read by "dislike-desc"; unscored cards go last, newest first.
+   * `media` (id -> { gallery, expressions, fullBody }) is read by the image sorts; uncounted cards go last.
+   */
+  function sortCards(cards, sort, seed = 1, { scores = null, media = null } = {}) {
     const list = [...cards];
+    const counted = (field, dir) => (a, b) => {
+      const x = media?.get(a.id);
+      const y = media?.get(b.id);
+      if (!x || !y) return !x - !y || byName(a, b);
+      return dir * (x[field] - y[field]) || byName(a, b);
+    };
     switch (sort) {
+      case "images-desc":
+        return list.sort(counted("gallery", -1));
+      case "images-asc":
+        return list.sort(counted("gallery", 1));
+      case "sprites-desc":
+        return list.sort(counted("expressions", -1));
       case "dislike-desc": {
         const at = (c) => scores?.get(c.id) ?? -1;
         return list.sort((a, b) => at(b) - at(a) || b.created - a.created || byName(a, b));
@@ -579,7 +659,11 @@ const CLM = (() => {
       Number(["current", "outdated", "never"].includes(query.scanned)) +
       Number(query.tagCount.min !== null || query.tagCount.max !== null) +
       Number(query.tokens.min !== null || query.tokens.max !== null) +
-      Number(query.created.from !== null || query.created.to !== null)
+      Number(query.created.from !== null || query.created.to !== null) +
+      Number(!!query.images && (query.images.min !== null || query.images.max !== null)) +
+      Number(query.sprites === "yes" || query.sprites === "no") +
+      parsed.images.length +
+      parsed.sprites.length
     );
   }
 
@@ -685,6 +769,7 @@ const CLM = (() => {
     sourceLinks,
     SCOPES,
     SORTS,
+    MEDIA_SORTS,
     emptyQuery,
     buildIndex,
     tokenize,

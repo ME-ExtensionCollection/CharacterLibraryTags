@@ -964,4 +964,70 @@ export default async function ({ withPage, assert, BASE }) {
     await page.waitForSelector(".clm-toast:has-text('every question again')");
     assert.equal(await page.evaluate(() => window.__triage.scanAll), true);
   }, { query: "?ctr=1" });
+
+  await withPage("manager-image-counts", async (page, shot) => {
+    // A tag on a handful of cards, so the background pass counts all of them quickly.
+    const tag = [...index.tags.values()].find((t) => t.count >= 5 && t.count <= 9);
+    const ids = CLM.filter(index, { ...CLM.emptyQuery(), mandatory: [tag.key] }).map((c) => c.id);
+    const expected = new Map();
+    for (const id of ids) {
+      const gallery = await (await fetch(`${BASE}/api/characters/${id}/gallery`)).json();
+      const sprites = await (await fetch(`${BASE}/api/sprites/${id}`)).json();
+      const full = sprites.filter((x) => x.expression.startsWith("full_")).length;
+      expected.set(id, { gallery: new Set(gallery.map((r) => r.variantGroupId || r.id)).size, expressions: sprites.length - full, fullBody: full });
+    }
+    await openManager(page);
+    await addChip(page, "Mandatory", tag.label);
+    await waitCount(page, ids.length);
+    const badges = () =>
+      page.$$eval(".clm-card", (nodes) => nodes.map((n) => ({ id: n.dataset.id, text: n.querySelector(".clm-card-images").textContent, state: n.querySelector(".clm-card-images").dataset.state })));
+    await page.waitForFunction((n) => [...document.querySelectorAll(".clm-card-images")].filter((b) => b.dataset.state).length === n, ids.length, { timeout: 15000 });
+    for (const { id, text, state } of await badges()) {
+      const m = expected.get(id);
+      assert.equal(text, String(m.gallery), `badge for ${id}`);
+      assert.equal(state, m.expressions ? "expr" : m.fullBody ? "full" : m.gallery ? "none" : "zero", `color for ${id}`);
+    }
+    // Top right of the card; the star of a favorite sits in the name row.
+    const box = await page.$eval(".clm-card .clm-card-images", (b) => {
+      const card = b.closest(".clm-card").getBoundingClientRect();
+      const r = b.getBoundingClientRect();
+      return { right: card.right - r.right, top: r.top - card.top };
+    });
+    assert.ok(box.right < 20 && box.top < 20, `badge position ${JSON.stringify(box)}`);
+    await shot("badges");
+
+    // Most images: highest count first, ties by name.
+    await page.selectOption(".clm-popup .clm-select:not(.clm-scope)", "images-desc");
+    const media = new Map(expected);
+    const want = CLM.sortCards(ids.map((id) => index.byId.get(id)), "images-desc", 1, { media }).map((c) => c.id);
+    await page.waitForFunction((want) => JSON.stringify([...document.querySelectorAll(".clm-card")].sort((a, b) => a.dataset.index - b.dataset.index).map((n) => n.dataset.id)) === JSON.stringify(want), want, { timeout: 5000 }).catch(() => {
+      throw new Error("images-desc order");
+    });
+
+    // Search terms.
+    await page.fill(".clm-search", "sprites:yes");
+    await waitCount(page, [...expected.values()].filter((m) => m.expressions + m.fullBody > 0).length);
+    await page.fill(".clm-search", "images:>3");
+    await waitCount(page, [...expected.values()].filter((m) => m.gallery > 3).length);
+    await page.fill(".clm-search", "");
+    await waitCount(page, ids.length);
+
+    // Details pane.
+    await page.click('.clm-card[data-index="0"]');
+    const first = expected.get(want[0]);
+    await page.waitForFunction((g) => [...document.querySelectorAll(".clm-info")].some((n) => n.textContent.includes(`${g} gallery image`)), first.gallery);
+
+    // More filters: the switch hides the badges and is remembered.
+    await page.click(".clm-btn[data-toggle=showAdvanced]");
+    await page.waitForSelector(".clm-media-status:has-text('All 3,005 counted'), .clm-media-status:has-text('Counted')");
+    await page.uncheck(".clm-media-group label.clm-check input");
+    await page.waitForFunction(() => [...document.querySelectorAll(".clm-card-images")].every((b) => !b.dataset.state));
+    // The Sprites toggle filters too.
+    await page.click("button.clm-sprites");
+    await waitCount(page, [...expected.values()].filter((m) => m.expressions + m.fullBody > 0).length);
+    await shot("off");
+    await page.waitForTimeout(500);
+    const prefs = await page.evaluate(() => JSON.parse(localStorage.getItem("clm-harness-storage")).managerPrefs);
+    assert.equal(prefs.showImageCounts, false);
+  });
 }

@@ -15,6 +15,7 @@
 //   POST /api/characters/groups                         { name, characterIds }
 //   PATCH /api/characters/groups/:id                    { characterIds } replaces the member list
 //   DELETE /api/characters/:id                          permanent: no trash, no undo (204)
+//   (gallery and sprite counts: see media.js)
 
 const CLMData = (() => {
   "use strict";
@@ -31,6 +32,8 @@ const CLMData = (() => {
   const listeners = new Set();
   const writeHooks = new Set(); // run after the manager changed characters
   const fullText = new Map(); // `${generation}\n${term}` -> Promise<Set<id>>
+  const deletedIds = new Set(); // deleted through the manager this session
+  let deleteRuns = 0; // delete runs in progress (CLMMedia holds its requests back meanwhile)
 
   async function request(path, init) {
     const response = await marinara.fetch(path, init);
@@ -371,11 +374,13 @@ const CLMData = (() => {
     let finish;
     const done = new Promise((resolve) => (finish = resolve));
     const gap = 1000 / DELETE_PER_SECOND;
+    deleteRuns += 1;
 
     // Deleted cards leave the cache at once (so nothing asks the server for
     // them again); listeners hear about it at most once a second.
     let emitTimer = 0;
     const dropLocal = (id) => {
+      deletedIds.add(id);
       items = items.filter((item) => item.id !== id);
       folders = folders.map((f) => (f.characterIds.includes(id) ? { ...f, characterIds: f.characterIds.filter((x) => x !== id) } : f));
       if (!emitTimer) emitTimer = marinara.setTimeout(() => ((emitTimer = 0), emit()), 1000);
@@ -428,6 +433,7 @@ const CLMData = (() => {
     };
     const wrapUp = async () => {
       finished = true;
+      deleteRuns -= 1;
       if (emitTimer) marinara.clearTimeout(emitTimer);
       emitTimer = 0;
       if (result.deletedIds.length) {
@@ -521,6 +527,7 @@ const CLMData = (() => {
   }
 
   return Object.freeze({
+    request,
     load,
     revalidate,
     searchAllTerms,
@@ -535,6 +542,7 @@ const CLMData = (() => {
     startDelete,
     charTriage,
     isProtected: (id) => PROTECTED_IDS.has(id),
+    wasDeleted: (id) => deletedIds.has(id),
     tagMerger,
     tagExpansion,
     canonicalKeys,
@@ -557,6 +565,10 @@ const CLMData = (() => {
     },
     get generation() {
       return generation;
+    },
+    /** True while a delete run is going (it has the request budget). */
+    get deleting() {
+      return deleteRuns > 0;
     },
   });
 })();
